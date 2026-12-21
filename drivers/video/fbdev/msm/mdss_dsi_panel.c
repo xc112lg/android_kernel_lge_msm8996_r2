@@ -597,7 +597,7 @@ int mdss_dsi_bl_gpio_ctrl(struct mdss_panel_data *pdata, int enable)
 		rc = gpio_request(ctrl_pdata->bklt_en_gpio, "bklt_enable");
 		if (rc) {
 			pr_err("request bklt gpio failed, rc=%d\n", rc);
-			goto free;
+			return rc;
 		}
 
 		if (ctrl_pdata->bklt_en_gpio_invert)
@@ -1111,8 +1111,11 @@ static void mdss_dsi_panel_bl_ctrl(struct mdss_panel_data *pdata,
 	if ((bl_level < pdata->panel_info.bl_min) && (bl_level != 0))
 		bl_level = pdata->panel_info.bl_min;
 
-	/* enable the backlight gpio if present */
+#if !IS_ENABLED(CONFIG_LGE_DISPLAY_LUCYE_COMMON) || \
+	!IS_ENABLED(CONFIG_LGE_DISPLAY_OVERRIDE_MDSS_DSI_PANEL_RESET)
+	/* Lucye's panel reset callback owns the backlight enable GPIO. */
 	mdss_dsi_bl_gpio_ctrl(pdata, bl_level);
+#endif
 
 	switch (ctrl_pdata->bklt_ctrl) {
 	case BL_WLED:
