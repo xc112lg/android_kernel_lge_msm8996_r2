@@ -5485,8 +5485,19 @@ static int xprt_single_threaded_tx(struct glink_core_xprt_ctx *xprt_ptr,
 					ch_ptr->lcid, tx_info);
 	} while (ret == -EAGAIN);
 	if (ret < 0 || tx_info->size_remaining) {
-		GLINK_ERR_CH(ch_ptr, "%s: Error %d writing data\n",
-			     __func__, ret);
+		/*
+		 * -ENOSPC / -EAGAIN over the smem FIFO are flow control, not
+		 * failures: the caller (GLINK_TX_SINGLE_THREADED users such as
+		 * rpm-smd) retries the very same packet. Keep them off the
+		 * error level so a burst of retries does not fill the kernel
+		 * log; a genuine give-up is reported by the caller.
+		 */
+		if (ret == -ENOSPC || ret == -EAGAIN)
+			GLINK_DBG_CH(ch_ptr, "%s: Error %d writing data\n",
+				     __func__, ret);
+		else
+			GLINK_ERR_CH(ch_ptr, "%s: Error %d writing data\n",
+				     __func__, ret);
 		kfree(tx_info);
 	} else {
 		list_add_tail(&tx_info->list_done,

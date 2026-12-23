@@ -353,6 +353,7 @@ struct hap_chip {
 	ktime_t				last_sc_time;
 	u8				sc_count;
 	bool				perm_disable;
+	u8				sc_retry_count;
 	atomic_t			state;
 	bool				module_en;
 	bool				lra_auto_mode;
@@ -718,12 +719,39 @@ static int qpnp_haptics_play_control(struct hap_chip *chip,
 }
 
 #define AUTO_RES_ERR_POLL_TIME_NS	(20 * NSEC_PER_MSEC)
+/*
+ * A "persistent" short circuit is only ever a few tens of milliseconds of
+ * re-latching hardware, so keeping the module off until the next reboot is
+ * far too aggressive: one rail glitch during a suspend/resume kills the
+ * vibrator for the rest of the uptime. Hold off instead, and back the delay
+ * off if it keeps coming back - the module is still switched off while the
+ * fault is present, so the hardware stays protected.
+ */
+#define SC_RETRY_DELAY_MS	15000
+#define SC_RETRY_DELAY_MAX	4	/* 15 s, 30 s, 60 s, 120 s, 240 s */
+
 static int qpnp_haptics_play(struct hap_chip *chip, bool enable)
 {
+	unsigned int delay_ms;
 	int rc = 0, time_ms = chip->play_time_ms;
 
-	if (chip->perm_disable && enable)
-		return 0;
+	if (chip->perm_disable) {
+		if (!enable)
+			return 0;
+
+		delay_ms = SC_RETRY_DELAY_MS << min_t(u8,
+				chip->sc_retry_count, SC_RETRY_DELAY_MAX);
+		if (ktime_ms_delta(ktime_get(), chip->last_sc_time) <
+								delay_ms)
+			return 0;
+
+		chip->perm_disable = false;
+		chip->sc_count = 0;
+		if (chip->sc_retry_count < SC_RETRY_DELAY_MAX)
+			chip->sc_retry_count++;
+		pr_info("haptics: retrying after short circuit (next cooldown %d ms)\n",
+				SC_RETRY_DELAY_MS << chip->sc_retry_count);
+	}
 
 	mutex_lock(&chip->play_lock);
 
@@ -1399,7 +1427,8 @@ static irqreturn_t qpnp_haptics_sc_irq_handler(int irq, void *data)
 
 	/* Permanently disable module if SC condition persists */
 	if (chip->sc_count > SC_MAX_COUNT) {
-		pr_crit("SC persists, permanently disabling haptics\n");
+		pr_err("SC persists, disabling haptics for %d ms\n",
+							SC_RETRY_DELAY_MS);
 		rc = qpnp_haptics_mod_enable(chip, false);
 		if (rc < 0) {
 			pr_err("Error in disabling module, rc=%d\n", rc);

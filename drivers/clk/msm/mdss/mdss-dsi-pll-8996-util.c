@@ -1070,6 +1070,17 @@ enum handoff pll_vco_handoff_8996(struct clk *c)
 		return ret;
 	}
 
+	/*
+	 * A PLL that the bootloader never started (the unused secondary DSI
+	 * controller on single panel targets) can never report lock, so polling
+	 * it only burns DSI_PLL_POLL_TIMEOUT_US per try and prints a bogus
+	 * "failed to Lock" at boot. Leave it handed off as disabled instead.
+	 */
+	if (!(MDSS_PLL_REG_R(pll->pll_base, DSIPHY_CMN_PLL_CNTRL) & BIT(0))) {
+		mdss_pll_resource_enable(pll, false);
+		return ret;
+	}
+
 	if (pll_is_pll_locked_8996(pll)) {
 		pll->handoff_resources = true;
 		pll->pll_on = true;

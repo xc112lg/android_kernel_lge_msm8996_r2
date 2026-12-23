@@ -176,35 +176,46 @@ send:
 }
 
 #if IS_ENABLED(CONFIG_LGE_DISPLAY_OVERRIDE_MDSS_DSI_PANEL_RESET)
+/*
+ * -EBUSY means the line is already owned by us: the AOD / low power blank
+ * path does not run the panel off sequence, so the GPIOs requested by the
+ * previous unblank are still held when the next unblank calls reset(1)
+ * again. That is not an error - keep the lines and continue the reset.
+ */
+static int mdss_dsi_request_gpio(int gpio, const char *label)
+{
+	int rc;
+
+	if (!gpio_is_valid(gpio))
+		return 0;
+
+	rc = gpio_request(gpio, label);
+	if (rc == -EBUSY)
+		rc = 0;
+
+	return rc;
+}
+
 static int mdss_dsi_request_gpios(struct mdss_dsi_ctrl_pdata *ctrl_pdata)
 {
 	int rc = 0;
 
-	if (gpio_is_valid(ctrl_pdata->disp_en_gpio)) {
-		rc = gpio_request(ctrl_pdata->disp_en_gpio,
-				"disp_enable");
-		if (rc) {
-			pr_err("request disp_en gpio failed, rc=%d\n",
-					rc);
-			goto disp_en_gpio_err;
-		}
+	rc = mdss_dsi_request_gpio(ctrl_pdata->disp_en_gpio, "disp_enable");
+	if (rc) {
+		pr_err("request disp_en gpio failed, rc=%d\n", rc);
+		goto disp_en_gpio_err;
 	}
-	if (gpio_is_valid(ctrl_pdata->bklt_en_gpio)) {
-		rc = gpio_request(ctrl_pdata->bklt_en_gpio,
-				"bklt_enable");
-		if (rc) {
-			pr_err("request bklt gpio failed, rc=%d\n",
-					rc);
-			goto bklt_en_gpio_err;
-		}
+
+	rc = mdss_dsi_request_gpio(ctrl_pdata->bklt_en_gpio, "bklt_enable");
+	if (rc) {
+		pr_err("request bklt gpio failed, rc=%d\n", rc);
+		goto bklt_en_gpio_err;
 	}
-	if (gpio_is_valid(ctrl_pdata->lcd_mode_sel_gpio)) {
-		rc = gpio_request(ctrl_pdata->lcd_mode_sel_gpio, "panel_mode");
-		if (rc) {
-			pr_err("request panel mode gpio failed,rc=%d\n",
-					rc);
-			goto mode_gpio_err;
-		}
+
+	rc = mdss_dsi_request_gpio(ctrl_pdata->lcd_mode_sel_gpio, "panel_mode");
+	if (rc) {
+		pr_err("request panel mode gpio failed,rc=%d\n", rc);
+		goto mode_gpio_err;
 	}
 
 	return rc;
