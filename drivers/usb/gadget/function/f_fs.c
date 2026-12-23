@@ -23,6 +23,7 @@
 #include <linux/export.h>
 #include <linux/hid.h>
 #include <linux/module.h>
+#include <linux/signal.h>
 #include <linux/uio.h>
 #include <linux/ipc_logging.h>
 #include <asm/unaligned.h>
@@ -227,6 +228,7 @@ static void *ffs_acquire_dev(const char *dev_name);
 static void ffs_release_dev(struct ffs_data *ffs_data);
 static int ffs_ready(struct ffs_data *ffs);
 static void ffs_closed(struct ffs_data *ffs);
+static void ffs_reset_work(struct work_struct *work);
 
 /* Misc helper functions ****************************************************/
 
@@ -519,6 +521,7 @@ static ssize_t ffs_ep0_read(struct file *file, char __user *buf,
 	if (ffs_setup_state_clear_cancelled(ffs) == FFS_SETUP_CANCELLED)
 		return -EIDRM;
 
+retry:
 	/* Acquire mutex */
 	ret = ffs_mutex_lock(&ffs->mutex, file->f_flags & O_NONBLOCK);
 	if (unlikely(ret < 0))
@@ -553,10 +556,32 @@ static ssize_t ffs_ep0_read(struct file *file, char __user *buf,
 			break;
 		}
 
-		if (wait_event_interruptible_exclusive_locked_irq(ffs->ev.waitq,
-							ffs->ev.count)) {
-			ret = -EINTR;
-			break;
+		if (!ffs->ev.count) {
+			DEFINE_WAIT(wait);
+
+			/*
+			 * Enqueue on the wait queue while holding the
+			 * spinlock (events are added and wake ups done
+			 * under it) so no wake up is lost, then release
+			 * both the spinlock and ffs->mutex before
+			 * sleeping: teardown paths (functionfs_unbind())
+			 * need the mutex and would otherwise deadlock
+			 * against a reader sleeping with it held.
+			 */
+			prepare_to_wait_exclusive(&ffs->ev.waitq, &wait,
+						  TASK_INTERRUPTIBLE);
+			spin_unlock_irq(&ffs->ev.waitq.lock);
+			mutex_unlock(&ffs->mutex);
+
+			if (!signal_pending(current))
+				io_schedule();
+
+			finish_wait(&ffs->ev.waitq, &wait);
+
+			if (signal_pending(current) && !ffs->ev.count)
+				return -EINTR;
+
+			goto retry;
 		}
 
 		return __ffs_ep0_read_events(ffs, buf,
@@ -1868,6 +1893,7 @@ static struct ffs_data *ffs_data_new(void)
 	init_completion(&ffs->ep0req_completion);
 	init_completion(&ffs->epout_completion);
 	init_completion(&ffs->epin_completion);
+	INIT_WORK(&ffs->reset_work, ffs_reset_work);
 
 	/* XXX REVISIT need to update it in some places, or do we? */
 	ffs->ev.can_stall = 1;
@@ -3531,7 +3557,6 @@ static int ffs_func_set_alt(struct usb_function *f,
 
 	if (ffs->state == FFS_DEACTIVATED) {
 		ffs->state = FFS_CLOSING;
-		INIT_WORK(&ffs->reset_work, ffs_reset_work);
 		schedule_work(&ffs->reset_work);
 		return -ENODEV;
 	}

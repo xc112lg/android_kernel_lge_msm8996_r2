@@ -4007,8 +4007,13 @@ static int bnxt_shutdown_nic(struct bnxt *bp, bool irq_re_init)
 
 static int bnxt_init_nic(struct bnxt *bp, bool irq_re_init)
 {
+	int rc;
+
 	bnxt_init_cp_rings(bp);
-	bnxt_init_rx_rings(bp);
+	rc = bnxt_init_rx_rings(bp);
+	if (rc)
+		return rc;
+
 	bnxt_init_tx_rings(bp);
 	bnxt_init_ring_grps(bp, irq_re_init);
 	bnxt_init_vnics(bp);
@@ -4686,6 +4691,9 @@ static int bnxt_open(struct net_device *dev)
 static void bnxt_disable_int_sync(struct bnxt *bp)
 {
 	int i;
+
+	if (!bp->irq_tbl)
+		return;
 
 	atomic_inc(&bp->intr_sem);
 	if (!netif_running(bp->dev))
